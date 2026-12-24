@@ -7,10 +7,27 @@ from pathlib import Path
 
 
 REPOSITORY_ROOT = Path(__file__).resolve().parents[1]
-GENERATED_DEPENDENCY_FILES = (
+# Issue #45: every file create_project.sh writes, so the generator and the
+# checked-in tree cannot drift apart in either direction.
+GENERATED_FILES = (
     "infra/airflow/Dockerfile",
     "infra/airflow/dags/pipeline_dag.py",
+    "infra/argo-cd/application.yaml",
+    "infra/k8s/base/airflow-deployment.yaml",
+    "infra/k8s/base/data_catalog-deployment.yaml",
+    "infra/k8s/base/grafana.yaml",
+    "infra/k8s/base/kafka_ingest-deployment.yaml",
+    "infra/k8s/base/ksqdb_connector-deployment.yaml",
+    "infra/k8s/base/kustomization.yaml",
+    "infra/k8s/base/prometheus.yaml",
+    "infra/k8s/base/python_stream_processor-deployment.yaml",
+    "infra/k8s/base/realtime_processor-deployment.yaml",
+    "infra/k8s/base/serving_trino-deployment.yaml",
+    "infra/k8s/base/spark_batch_processor-deployment.yaml",
+    "infra/k8s/base/visualization_metabase-deployment.yaml",
     "infra/k8s/base/visualization_superset-deployment.yaml",
+    "infra/k8s/overlays/dev/kustomization.yaml",
+    "infra/k8s/overlays/dev/patch.yaml",
     "services/data_catalog/Dockerfile",
     "services/kafka_ingest/Dockerfile",
     "services/kafka_ingest/requirements.txt",
@@ -44,10 +61,18 @@ class ScaffoldTests(unittest.TestCase):
             )
 
             self.assertEqual(result.stderr, "")
-            for relative_path in GENERATED_DEPENDENCY_FILES:
-                expected = (REPOSITORY_ROOT / relative_path).read_text()
-                generated = (Path(generated_root) / relative_path).read_text()
-                self.assertEqual(generated, expected, relative_path)
+            generated = sorted(
+                path.relative_to(generated_root).as_posix()
+                for path in Path(generated_root).rglob("*")
+                if path.is_file()
+            )
+            self.assertEqual(generated, sorted(GENERATED_FILES))
+            for relative_path in GENERATED_FILES:
+                with self.subTest(path=relative_path):
+                    self.assertEqual(
+                        (Path(generated_root) / relative_path).read_bytes(),
+                        (REPOSITORY_ROOT / relative_path).read_bytes(),
+                    )
 
     def test_parent_images_are_immutable(self):
         for dockerfile in REPOSITORY_ROOT.glob("**/Dockerfile"):

@@ -1,6 +1,12 @@
-"""Guards the PR pipeline contract from issues #41 and #47 and Dependabot PR #54."""
+"""Guards the PR pipeline contract from issues #41, #42 and #47 and Dependabot PR #54.
 
-import re
+The scripts/ci-local.sh tests source the script, which defines its steps without
+running them, and drive one step at a time against stand-in tools on PATH.
+"""
+
+import os
+import subprocess
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -8,7 +14,47 @@ from pathlib import Path
 REPOSITORY_ROOT = Path(__file__).resolve().parents[1]
 WORKFLOW = REPOSITORY_ROOT / ".github" / "workflows" / "pr-checks.yml"
 CI_SCRIPT = REPOSITORY_ROOT / "scripts" / "ci-local.sh"
-OVERLAYS = ("dev", "qa", "stage", "prod")
+OVERLAY_NAMES = sorted(p.name for p in (REPOSITORY_ROOT / "infra/k8s/overlays").iterdir())
+REQUIREMENTS_FILES = sorted(
+    p.relative_to(REPOSITORY_ROOT).as_posix()
+    for p in (REPOSITORY_ROOT / "services").glob("*/requirements.txt")
+)
+# What kubectl 1.38 (kustomize 5.8) prints, exit status 0, for an overlay that
+# still lists `bases:`, the shape every overlay had before issue #42.
+KUSTOMIZE_DEPRECATION_WARNING = (
+    "# Warning: 'bases' is deprecated. Please use 'resources' instead. "
+    "Run 'kustomize edit fix' to update your Kustomization automatically."
+)
+RECORD_ARGUMENTS = 'printf "%s\\n" "$*" >> "${CALL_LOG}"\n'
+
+
+def write_tool(directory, name, body):
+    path = Path(directory) / name
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("#!/usr/bin/env bash\n" + body)
+    path.chmod(0o755)
+    return path
+
+
+def run_ci_step(commands, tools_dir, call_log, extra_env=None):
+    """Source ci-local.sh, then run commands in the same bash with tools_dir first on PATH."""
+    env = {
+        **os.environ,
+        "PATH": f"{tools_dir}{os.pathsep}{os.environ['PATH']}",
+        "CALL_LOG": str(call_log),
+        **(extra_env or {}),
+    }
+    return subprocess.run(
+        ["bash", "-c", f'source "$1"\n{commands}', "ci-local-test", str(CI_SCRIPT)],
+        cwd=REPOSITORY_ROOT,
+        env=env,
+        capture_output=True,
+        text=True,
+    )
+
+
+def logged_calls(call_log):
+    return call_log.read_text().splitlines() if call_log.exists() else []
 
 
 class PullRequestWorkflowTests(unittest.TestCase):
@@ -31,27 +77,119 @@ class PullRequestWorkflowTests(unittest.TestCase):
 
 class LocalCiScriptTests(unittest.TestCase):
     def setUp(self):
-        self.script = CI_SCRIPT.read_text()
+        scratch = tempfile.TemporaryDirectory()
+        self.addCleanup(scratch.cleanup)
+        self.scratch = Path(scratch.name)
+        self.tools = self.scratch / "tools"
+        self.tools.mkdir()
+        self.venv = self.scratch / "venv"
+        self.call_log = self.scratch / "calls.log"
 
-    def test_pip_is_upgraded_before_other_installs(self):
-        upgrade = self.script.find("--upgrade pip==26.2.1")
-        audit_install = self.script.find("pip-audit==2.10.1")
-        self.assertNotEqual(upgrade, -1)
-        self.assertLess(upgrade, audit_install)
-
-    def test_full_environment_is_audited(self):
-        self.assertRegex(self.script, re.compile(r'^"\$\{VENV\}/bin/pip-audit"$', re.MULTILINE))
-
-    def test_every_overlay_is_rendered(self):
-        match = re.search(r"^OVERLAYS=\(([^)]*)\)$", self.script, re.MULTILINE)
-        self.assertIsNotNone(match)
-        self.assertEqual(tuple(match.group(1).split()), OVERLAYS)
-        self.assertIn(
-            'kubectl kustomize "${RENDER_DIR}/infra/k8s/overlays/${overlay}"', self.script
+    def run_step(self, commands, extra_env=None):
+        return run_ci_step(
+            f'VENV="{self.venv}"\n{commands}', self.tools, self.call_log, extra_env
         )
 
-    def test_kubeconform_runs_strict(self):
-        self.assertIn('"${KUBECONFORM[@]}" -strict -ignore-missing-schemas -summary', self.script)
+    def test_main_lints_and_renders_overlays_after_the_venv_exists(self):
+        steps = (
+            "check_shell_syntax",
+            "run_unit_tests",
+            "require_tools",
+            "create_venv",
+            "lint_python",
+            "audit_dependencies",
+            "validate_terraform",
+            "fill_placeholders",
+            "render_overlays",
+        )
+        recorders = "".join(f'{step}() {{ echo {step}; }}\n' for step in steps)
+
+        result = self.run_step(recorders + "main")
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout.split(), list(steps))
+
+    def test_pip_is_upgraded_before_other_installs(self):
+        write_tool(self.tools, "python3", "")
+        write_tool(self.venv / "bin", "python", RECORD_ARGUMENTS)
+
+        result = self.run_step("create_venv")
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        calls = logged_calls(self.call_log)
+        self.assertRegex(
+            calls[0], r"^-m pip install --disable-pip-version-check --upgrade pip==\S+$"
+        )
+        self.assertTrue(any("ruff==" in call for call in calls[1:]), calls)
+
+    def test_every_requirements_file_and_the_full_environment_are_audited(self):
+        write_tool(self.venv / "bin", "pip-audit", RECORD_ARGUMENTS)
+
+        result = self.run_step("audit_dependencies")
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        calls = logged_calls(self.call_log)
+        self.assertEqual(
+            sorted(calls[:-1]), [f"--requirement {path}" for path in REQUIREMENTS_FILES]
+        )
+        self.assertEqual(calls[-1], "")
+
+    def test_ruff_checks_services_airflow_and_tests(self):
+        write_tool(self.venv / "bin", "ruff", RECORD_ARGUMENTS)
+
+        result = self.run_step("lint_python")
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(logged_calls(self.call_log), ["check services infra/airflow tests"])
+
+    def test_ruff_findings_fail_the_run(self):
+        write_tool(
+            self.venv / "bin",
+            "ruff",
+            "echo 'tests/example.py:1:8: F401 [*] `os` imported but unused'\nexit 1\n",
+        )
+
+        result = self.run_step("lint_python\necho lint-passed")
+
+        self.assertNotEqual(result.returncode, 0)
+        self.assertNotIn("lint-passed", result.stdout)
+
+    def render(self, warn_overlay=""):
+        write_tool(
+            self.tools,
+            "kubectl",
+            'printf "apiVersion: v1\\nkind: ServiceAccount\\nmetadata:\\n  name: prometheus\\n"\n'
+            'if [[ "$(basename "$2")" == "${WARN_OVERLAY}" ]]; then\n'
+            f'  echo "{KUSTOMIZE_DEPRECATION_WARNING}" >&2\n'
+            "fi\n",
+        )
+        kubeconform = write_tool(self.tools, "kubeconform-recorder", RECORD_ARGUMENTS)
+        render_dir = self.scratch / "render"
+        render_dir.mkdir()
+        result = self.run_step(
+            f'KUBECONFORM=("{kubeconform}")\nrender_overlays "{render_dir}"',
+            {"WARN_OVERLAY": warn_overlay},
+        )
+        return result, render_dir
+
+    def test_every_overlay_is_validated_strictly_when_kustomize_is_quiet(self):
+        result, render_dir = self.render()
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(
+            sorted(logged_calls(self.call_log)),
+            sorted(
+                f"-strict -ignore-missing-schemas -summary {render_dir}/{overlay}.yaml"
+                for overlay in OVERLAY_NAMES
+            ),
+        )
+
+    def test_kustomize_deprecation_warning_fails_the_run(self):
+        result, _ = self.render(warn_overlay="qa")
+
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn(KUSTOMIZE_DEPRECATION_WARNING, result.stderr)
+        self.assertIn("qa overlay", result.stderr)
 
 
 if __name__ == "__main__":

@@ -17,6 +17,18 @@ The AWS provider, VPC module, EKS module, and Kubernetes version are pinned in
 `infra/terraform/`. Review their upgrade notes before changing those pins, then
 replace the sample network ranges, sizing, and tags through Terraform variables.
 
+Start from
+[`infra/terraform/terraform.tfvars.example`](../infra/terraform/terraform.tfvars.example),
+which sets every required variable to a synthetic lab value:
+
+```bash
+cp infra/terraform/terraform.tfvars.example infra/terraform/terraform.tfvars
+```
+
+Edit the copy for the target account and region. Terraform loads
+`terraform.tfvars` from `infra/terraform/` automatically, and `.gitignore`
+keeps it out of commits.
+
 Run formatting before initialization:
 
 ```bash

@@ -267,28 +267,6 @@ class AirflowIngestCommandTests(unittest.TestCase):
         self.assertIn("http://kafka-ingest:8000/ingest", arguments)
 
 
-class GeneratorTests(unittest.TestCase):
-    def test_every_generated_file_matches_the_repository(self):
-        with tempfile.TemporaryDirectory() as generated_root:
-            result = subprocess.run(
-                ["bash", str(REPOSITORY_ROOT / "create_project.sh")],
-                cwd=generated_root,
-                check=True,
-                capture_output=True,
-                text=True,
-            )
-            self.assertEqual(result.stderr, "")
-            generated = sorted(p for p in Path(generated_root).rglob("*") if p.is_file())
-            self.assertEqual(len(generated), 36)
-            for path in generated:
-                relative_path = path.relative_to(generated_root)
-                self.assertEqual(
-                    path.read_bytes(),
-                    (REPOSITORY_ROOT / relative_path).read_bytes(),
-                    str(relative_path),
-                )
-
-
 @unittest.skipUnless(shutil.which("kubectl"), "kubectl is not on PATH")
 class KustomizeOverlayTests(unittest.TestCase):
     """Issues #42, #46 and #47 as seen in the manifests each overlay renders."""
