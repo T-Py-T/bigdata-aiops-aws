@@ -8,6 +8,7 @@ import os
 import subprocess
 import tempfile
 import unittest
+import venv
 from pathlib import Path
 
 
@@ -121,6 +122,52 @@ class LocalCiScriptTests(unittest.TestCase):
             calls[0], r"^-m pip install --disable-pip-version-check --upgrade pip==\S+$"
         )
         self.assertTrue(any("ruff==" in call for call in calls[1:]), calls)
+
+    def test_create_venv_enables_posix_venv_symlinks(self):
+        write_tool(self.tools, "python3", "")
+        write_tool(self.venv / "bin", "python", RECORD_ARGUMENTS)
+        recorder = 'enable_posix_venv_symlinks() { echo "symlinks" >> "${CALL_LOG}"; }\n'
+
+        result = self.run_step(recorder + "create_venv")
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(logged_calls(self.call_log)[-1], "symlinks")
+
+    @unittest.skipIf(os.name == "nt", "POSIX venv symlinks do not apply on Windows")
+    def test_enable_posix_venv_symlinks_makes_nested_env_builder_runnable(self):
+        venv.EnvBuilder(with_pip=False, symlinks=True).create(self.venv)
+
+        setup = self.run_step("enable_posix_venv_symlinks")
+        self.assertEqual(setup.returncode, 0, setup.stderr)
+
+        nested_default = self.scratch / "nested-default"
+        nested_copied = self.scratch / "nested-copied"
+        probe = subprocess.run(
+            [
+                str(self.venv / "bin" / "python"),
+                "-c",
+                "import sys, venv\n"
+                "class ScratchAuditEnv(venv.EnvBuilder):\n"
+                "    def __init__(self):\n"
+                "        super().__init__(with_pip=False)\n"
+                "ScratchAuditEnv().create(sys.argv[1])\n"
+                "venv.EnvBuilder(with_pip=False, symlinks=False).create(sys.argv[2])\n",
+                str(nested_default),
+                str(nested_copied),
+            ],
+            capture_output=True,
+            text=True,
+        )
+
+        self.assertEqual(probe.returncode, 0, probe.stderr)
+        self.assertTrue((nested_default / "bin" / "python").is_symlink())
+        self.assertFalse((nested_copied / "bin" / "python").is_symlink())
+        nested_run = subprocess.run(
+            [str(nested_default / "bin" / "python"), "-c", "import sys; print(sys.version)"],
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(nested_run.returncode, 0, nested_run.stderr)
 
     def test_every_requirements_file_and_the_full_environment_are_audited(self):
         write_tool(self.venv / "bin", "pip-audit", RECORD_ARGUMENTS)

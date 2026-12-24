@@ -34,6 +34,42 @@ require_tools() {
   fi
 }
 
+# pip-audit 2.10.1 builds --requirement scratch venvs via venv.EnvBuilder(with_pip=True), which
+# defaults symlinks=False; copied python-build-standalone binaries (mise, uv) then fail to load
+# libpython via @executable_path/../lib or $ORIGIN/../lib. A .pth hook is used instead of
+# sitecustomize.py because Homebrew and Debian/Ubuntu ship a stdlib sitecustomize.py earlier on
+# sys.path than the venv's site-packages.
+enable_posix_venv_symlinks() {
+  "${VENV}/bin/python" - <<'PY'
+import sysconfig
+from pathlib import Path
+
+purelib = Path(sysconfig.get_path("purelib"))
+(purelib / "_ci_venv_symlinks.py").write_text(
+    """import inspect
+import os
+import venv
+
+_init = venv.EnvBuilder.__init__
+_signature = inspect.signature(_init)
+
+
+def _init_with_posix_symlinks(self, *args, **kwargs):
+    bound = _signature.bind_partial(self, *args, **kwargs)
+    if os.name != "nt" and "symlinks" not in bound.arguments:
+        kwargs["symlinks"] = True
+    _init(self, *args, **kwargs)
+
+
+if "symlinks" in _signature.parameters:
+    venv.EnvBuilder.__init__ = _init_with_posix_symlinks
+""",
+    encoding="utf-8",
+)
+(purelib / "_ci_venv_symlinks.pth").write_text("import _ci_venv_symlinks\n", encoding="utf-8")
+PY
+}
+
 create_venv() {
   python3 -m venv "${VENV}"
   # pip goes first so the audit tools and service requirements install with the pinned resolver.
@@ -44,6 +80,7 @@ create_venv() {
     --requirement services/ksqdb_connector/requirements.txt \
     --requirement services/python_stream_processor/requirements.txt
   "${VENV}/bin/python" -c "import fastapi, kafka, requests, uvicorn"
+  enable_posix_venv_symlinks
 }
 
 lint_python() {
