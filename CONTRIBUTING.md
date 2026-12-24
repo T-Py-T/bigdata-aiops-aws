@@ -1,7 +1,3 @@
-<!-- CONTRIBUTING.md -->
-<!-- Points contributors to README validation steps and private security reporting. -->
-<!-- It does not define governance committees, SLAs, or production support obligations. -->
-
 # Contributing
 
 This repository is an AWS big-data and AIOps **lab scaffold**. Prefer small,
@@ -33,6 +29,3 @@ public issue.
 - [.github/dependabot.yml](.github/dependabot.yml) — scheduled dependency updates
 - [SECURITY.md](SECURITY.md) — vulnerability reporting and repository boundary
 - [LICENSE](LICENSE) — MIT terms
-
-**Tip cite:** `a74eb828` (Ship 256 merge on `main`); steward remap pending resolve for
-this documentation packet when this pull request merges.
