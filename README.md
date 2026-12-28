@@ -89,13 +89,18 @@ The unit and contract tests check that:
   checked-in copy
 - parent images are digest-pinned, every Python source parses, and workflows
   only run on pull requests
-- the services read `KAFKA_BROKER` at runtime, Spark jobs stop their session
-  on failure, and the Airflow ingest task posts JSON
+- the services read `KAFKA_BROKER` at runtime, the ingest service serves
+  `/health` and `/ingest`, Spark jobs stop their session on failure, and the
+  daily Airflow DAG posts JSON to ingest before the stream and batch steps
 - every overlay renders without warnings and includes the expected Services,
-  ServiceAccount, broker settings and image tags (skipped when `kubectl` is
-  not on PATH)
-- the example tfvars sets every required Terraform variable and `deploy.sh`
-  rejects bad input before it calls Terraform
+  ServiceAccount, Secret references, broker settings, container commands,
+  selectors, replica counts and image tags (skipped when `kubectl` is not on
+  PATH)
+- the example tfvars sets every required Terraform variable, `deploy.sh`
+  rejects bad input before it calls Terraform, and both scripts target
+  `infra/terraform` from any folder
+- the service requirements pin exact versions and Dependabot watches each of
+  them, the Terraform folder and the workflow actions
 - the contributor docs keep their sections and links, and `scripts/ci-local.sh`
   runs and enforces each of its checks
 
@@ -288,7 +293,7 @@ another offline check.
    pip-audit, Terraform validate, and an offline Kustomize render plus
    `kubeconform` check of every overlay. For a quicker pass,
    `pre-commit run --all-files` runs the shell syntax check, the unit tests,
-   `terraform fmt -check` and a gitleaks secret scan.
+   Ruff lint, `terraform fmt -check` and a gitleaks secret scan.
 4. Don't commit credentials, AWS account identifiers or private endpoints.
    Keep placeholders and synthetic data in examples.
 5. Open a pull request against `main`.

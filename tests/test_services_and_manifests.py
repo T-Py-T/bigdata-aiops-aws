@@ -1,4 +1,5 @@
-"""Runtime and manifest checks for the fixes in issues #42, #46 and #47.
+"""Runtime and manifest checks for the fixes in issues #42, #46 and #47 and for the
+service, DAG and overlay contracts around them.
 
 The service modules import fastapi, kafka, pyspark and airflow, which are not
 installed for the scaffold tests, so each module is loaded against small
@@ -17,6 +18,7 @@ import types
 import unittest
 from pathlib import Path
 from unittest import mock
+from urllib.parse import urlsplit
 
 REPOSITORY_ROOT = Path(__file__).resolve().parents[1]
 OVERLAYS = ("dev", "qa", "stage", "prod")
@@ -45,11 +47,21 @@ class FailingSendProducer(RecordingKafkaClient):
 
 
 class FakeFastAPI:
-    def get(self, _path):
-        return lambda function: function
+    def __init__(self):
+        self.routes = {}
 
-    def post(self, _path):
-        return lambda function: function
+    def route(self, method, path):
+        def register(function):
+            self.routes[(method, path)] = function
+            return function
+
+        return register
+
+    def get(self, path):
+        return self.route("GET", path)
+
+    def post(self, path):
+        return self.route("POST", path)
 
 
 def kafka_stub(producer_class=RecordingKafkaClient):
@@ -82,13 +94,16 @@ def pyspark_stubs(spark_session):
     return {"pyspark": pyspark, "pyspark.sql": sql}
 
 
-def airflow_stubs(created_operators):
+def airflow_stubs(created_operators, edges=None):
+    edges = [] if edges is None else edges
+
     class BashOperator:
         def __init__(self, **kwargs):
             self.kwargs = kwargs
             created_operators.append(self)
 
         def __rshift__(self, other):
+            edges.append((self.kwargs["task_id"], other.kwargs["task_id"]))
             return other
 
     modules = {
@@ -180,6 +195,15 @@ class IngestServiceTests(KafkaBrokerSettingTests, unittest.TestCase):
             module.ingest_data({"sample": "data"})
         self.assertEqual(module.KafkaProducer.instances[0].calls, [("close",)])
 
+    def test_serves_health_and_ingest_routes(self):
+        # The Airflow DAG posts to /ingest and the README demo checks /health.
+        module = self.load()
+        self.assertEqual(
+            module.app.routes,
+            {("GET", "/health"): module.health_check, ("POST", "/ingest"): module.ingest_data},
+        )
+        self.assertEqual(module.health_check(), {"status": "ok"})
+
 
 class StreamProcessorTests(KafkaBrokerSettingTests, unittest.TestCase):
     module_path = "services/python_stream_processor/src/processor.py"
@@ -242,7 +266,7 @@ class SparkSessionCleanupTests(unittest.TestCase):
         spark.stop.assert_called_once_with()
 
 
-class AirflowIngestCommandTests(unittest.TestCase):
+class AirflowPipelineDagTests(unittest.TestCase):
     def test_ingest_task_posts_json_with_content_type(self):
         """Issue #47: FastAPI rejects the sample body without a JSON content type."""
         operators = []
@@ -270,6 +294,24 @@ class AirflowIngestCommandTests(unittest.TestCase):
         self.assertEqual(arguments[arguments.index("-H") + 1], "Content-Type: application/json")
         self.assertEqual(json.loads(arguments[arguments.index("-d") + 1]), {"sample": "data"})
         self.assertIn("http://kafka-ingest:8000/ingest", arguments)
+
+    def test_pipeline_runs_ingest_then_stream_then_batch_daily(self):
+        operators, edges = [], []
+        load_module("infra/airflow/dags/pipeline_dag.py", airflow_stubs(operators, edges))
+        dag = operators[0].kwargs["dag"]
+
+        self.assertEqual(dag.args, ("data_pipeline",))
+        self.assertEqual(dag.kwargs["schedule"], "@daily")
+        self.assertIs(dag.kwargs["catchup"], False)
+        for operator in operators:
+            self.assertIs(operator.kwargs["dag"], dag)
+        self.assertEqual(
+            edges,
+            [
+                ("run_ingest", "run_stream_processor"),
+                ("run_stream_processor", "run_batch_processor"),
+            ],
+        )
 
 
 @unittest.skipUnless(shutil.which("kubectl"), "kubectl is not on PATH")
@@ -335,9 +377,9 @@ class KustomizeOverlayTests(unittest.TestCase):
         return objects
 
     def each_overlay(self):
-        for overlay in OVERLAYS:
-            with self.subTest(overlay=overlay):
-                yield self.rendered[overlay]
+        # Callers open subTest themselves: a generator suspended inside subTest() swallows
+        # the GeneratorExit a failing loop body sends it, which misreports the failure.
+        return [(overlay, self.rendered[overlay]) for overlay in OVERLAYS]
 
     @staticmethod
     def container(objects, deployment):
@@ -363,15 +405,40 @@ class KustomizeOverlayTests(unittest.TestCase):
                 self.assertEqual(top_level.get("kind"), "Kustomization")
 
     def test_overlay_patches_and_image_tags_apply(self):
+        # Grafana's image is pinned by digest and keeps the base replica count; every
+        # other workload takes its overlay's replica count and image tag.
+        replicas = {"dev": 1, "qa": 2, "stage": 2, "prod": 3}
         for overlay in OVERLAYS:
-            patch = (REPOSITORY_ROOT / "infra/k8s/overlays" / overlay / "patch.yaml").read_text()
-            replicas = int(re.search(r"replicas: (\d+)", patch).group(1))
             with self.subTest(overlay=overlay):
                 objects = self.rendered[overlay]
-                deployment = objects[("Deployment", "kafka-ingest")]
-                self.assertEqual(deployment["spec"]["replicas"], replicas)
-                image = self.container(objects, "kafka-ingest")["image"]
-                self.assertEqual(image, "registry.example/kafka-ingest-image:" + overlay)
+                workloads = [
+                    name
+                    for kind, name in objects
+                    if kind == "Deployment" and name != "grafana"
+                ]
+                self.assertIn("kafka-ingest", workloads)
+                for name in workloads:
+                    deployment = objects[("Deployment", name)]
+                    self.assertEqual(deployment["spec"]["replicas"], replicas[overlay], name)
+                    image = self.container(objects, name)["image"]
+                    self.assertTrue(image.endswith(":" + overlay), (name, image))
+                self.assertEqual(
+                    self.container(objects, "kafka-ingest")["image"],
+                    "registry.example/kafka-ingest-image:" + overlay,
+                )
+
+    def test_deployment_selectors_match_their_pod_labels(self):
+        # The API server rejects a Deployment whose selector does not match its pod
+        # template labels.
+        for overlay, objects in self.each_overlay():
+            with self.subTest(overlay=overlay):
+                for (kind, name), obj in objects.items():
+                    if kind != "Deployment":
+                        continue
+                    selector = obj["spec"]["selector"]["matchLabels"]
+                    labels = obj["spec"]["template"]["metadata"]["labels"]
+                    self.assertTrue(selector, name)
+                    self.assertLessEqual(selector.items(), labels.items(), name)
 
     def assert_cluster_ip_service(self, objects, name, port):
         service = objects[("Service", name)]
@@ -386,53 +453,83 @@ class KustomizeOverlayTests(unittest.TestCase):
         self.assertIn(port, container_ports)
 
     def test_kafka_ingest_has_cluster_ip_service(self):
-        for objects in self.each_overlay():
-            self.assert_cluster_ip_service(objects, "kafka-ingest", 8000)
+        for overlay, objects in self.each_overlay():
+            with self.subTest(overlay=overlay):
+                self.assert_cluster_ip_service(objects, "kafka-ingest", 8000)
 
     def test_serving_trino_has_cluster_ip_service(self):
-        for objects in self.each_overlay():
-            self.assert_cluster_ip_service(objects, "serving-trino", 8080)
+        # Trino's own HTTP port and discovery URI must match the port its container
+        # and Service expose.
+        config_file = REPOSITORY_ROOT / "services/serving_trino/config/config.properties"
+        config = dict(
+            line.split("=", 1)
+            for line in config_file.read_text().splitlines()
+            if "=" in line and not line.startswith("#")
+        )
+        self.assertEqual(config["http-server.http.port"], "8080")
+        self.assertEqual(urlsplit(config["discovery.uri"]).port, 8080)
+        for overlay, objects in self.each_overlay():
+            with self.subTest(overlay=overlay):
+                self.assert_cluster_ip_service(objects, "serving-trino", 8080)
 
     def test_grafana_service_has_backing_deployment(self):
-        for objects in self.each_overlay():
-            self.assert_cluster_ip_service(objects, "grafana", 3000)
-            # Review finding: a bare tag can be repointed upstream; a digest cannot.
-            self.assertRegex(
-                self.container(objects, "grafana")["image"],
-                r"^grafana/grafana:[\w.-]+@sha256:[0-9a-f]{64}$",
-            )
+        for overlay, objects in self.each_overlay():
+            with self.subTest(overlay=overlay):
+                self.assert_cluster_ip_service(objects, "grafana", 3000)
+                # Review finding: a bare tag can be repointed upstream; a digest cannot.
+                self.assertRegex(
+                    self.container(objects, "grafana")["image"],
+                    r"^grafana/grafana:[\w.-]+@sha256:[0-9a-f]{64}$",
+                )
 
     def test_grafana_admin_password_comes_from_platform_secret(self):
         # Review decision: Grafana must not boot with its built-in admin/admin login.
-        for objects in self.each_overlay():
-            env = {e["name"]: e for e in self.container(objects, "grafana").get("env", [])}
-            self.assertEqual(
-                env["GF_SECURITY_ADMIN_PASSWORD"]["valueFrom"]["secretKeyRef"],
-                {"name": "bigdata-platform-secrets", "key": "grafana-admin-password"},
-            )
+        for overlay, objects in self.each_overlay():
+            with self.subTest(overlay=overlay):
+                env = {e["name"]: e for e in self.container(objects, "grafana").get("env", [])}
+                self.assertEqual(
+                    env["GF_SECURITY_ADMIN_PASSWORD"]["valueFrom"]["secretKeyRef"],
+                    {"name": "bigdata-platform-secrets", "key": "grafana-admin-password"},
+                )
+
+    def test_superset_secret_key_comes_from_platform_secret(self):
+        # The README tells operators to set this Secret key.
+        for overlay, objects in self.each_overlay():
+            with self.subTest(overlay=overlay):
+                container = self.container(objects, "visualization-superset")
+                env = {e["name"]: e for e in container.get("env", [])}
+                self.assertEqual(
+                    env["SUPERSET_SECRET_KEY"]["valueFrom"]["secretKeyRef"],
+                    {"name": "bigdata-platform-secrets", "key": "superset-secret-key"},
+                )
 
     def test_prometheus_service_account_exists(self):
-        for objects in self.each_overlay():
-            account = objects[("Prometheus", "prometheus")]["spec"]["serviceAccountName"]
-            self.assertIn(("ServiceAccount", account), objects)
+        for overlay, objects in self.each_overlay():
+            with self.subTest(overlay=overlay):
+                account = objects[("Prometheus", "prometheus")]["spec"]["serviceAccountName"]
+                self.assertIn(("ServiceAccount", account), objects)
 
     def test_stream_processor_gets_same_broker_as_ingest(self):
-        for objects in self.each_overlay():
-            ingest_env = self.container(objects, "kafka-ingest")["env"]
-            processor_env = self.container(objects, "python-stream-processor")["env"]
-            broker = [e for e in ingest_env if e["name"] == "KAFKA_BROKER"]
-            self.assertEqual(len(broker), 1)
-            self.assertIn(broker[0], processor_env)
+        for overlay, objects in self.each_overlay():
+            with self.subTest(overlay=overlay):
+                ingest_env = self.container(objects, "kafka-ingest")["env"]
+                processor_env = self.container(objects, "python-stream-processor")["env"]
+                broker = [e for e in ingest_env if e["name"] == "KAFKA_BROKER"]
+                self.assertEqual(len(broker), 1)
+                self.assertIn(broker[0], processor_env)
 
-    def test_spark_commands_match_dockerfile_entrypoints(self):
+    def test_container_commands_match_dockerfile_entrypoints(self):
         for service, deployment in (
             ("spark_batch_processor", "spark-batch-processor"),
             ("realtime_processor", "realtime-processor"),
+            ("python_stream_processor", "python-stream-processor"),
+            ("ksqdb_connector", "ksqdb-connector"),
         ):
             dockerfile = (REPOSITORY_ROOT / "services" / service / "Dockerfile").read_text()
             cmd = json.loads(re.search(r"^CMD (.+)$", dockerfile, re.MULTILINE).group(1))
-            for objects in self.each_overlay():
-                self.assertEqual(self.container(objects, deployment)["command"], cmd)
+            for overlay, objects in self.each_overlay():
+                with self.subTest(overlay=overlay, deployment=deployment):
+                    self.assertEqual(self.container(objects, deployment)["command"], cmd)
 
 
 if __name__ == "__main__":

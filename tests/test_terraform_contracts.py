@@ -13,6 +13,7 @@ VARIABLES_FILE = TERRAFORM_DIRECTORY / "variables.tf"
 OUTPUTS_FILE = TERRAFORM_DIRECTORY / "outputs.tf"
 EXAMPLE_TFVARS_FILE = TERRAFORM_DIRECTORY / "terraform.tfvars.example"
 DEPLOY_SCRIPT = TERRAFORM_DIRECTORY / "deploy.sh"
+DESTROY_SCRIPT = TERRAFORM_DIRECTORY / "destroy.sh"
 
 # Outputs that downstream steps read after an apply.
 EXPECTED_OUTPUTS = (
@@ -88,8 +89,8 @@ class OutputsTests(unittest.TestCase):
                 self.assertIn(name, outputs)
 
 
-class DeployScriptTests(unittest.TestCase):
-    """Issue #47: deploy.sh works from any directory and checks its input."""
+class TerraformScriptHarness(unittest.TestCase):
+    """Runs a script from an unrelated directory with a terraform stand-in on PATH."""
 
     def setUp(self):
         temporary = tempfile.TemporaryDirectory()
@@ -108,9 +109,9 @@ class DeployScriptTests(unittest.TestCase):
             TERRAFORM_STUB_LOG=str(self.log_file),
         )
 
-    def run_deploy(self, *arguments):
+    def run_script(self, script, *arguments):
         return subprocess.run(
-            ["bash", str(DEPLOY_SCRIPT), *arguments],
+            ["bash", str(script), *arguments],
             cwd=self.work_directory,
             env=self.environment,
             capture_output=True,
@@ -125,6 +126,13 @@ class DeployScriptTests(unittest.TestCase):
             line.split("\x1f")
             for line in self.log_file.read_text().splitlines()
         ]
+
+
+class DeployScriptTests(TerraformScriptHarness):
+    """Issue #47: deploy.sh works from any directory and checks its input."""
+
+    def run_deploy(self, *arguments):
+        return self.run_script(DEPLOY_SCRIPT, *arguments)
 
     def test_rejects_missing_command_without_running_terraform(self):
         result = self.run_deploy()
@@ -159,6 +167,22 @@ class DeployScriptTests(unittest.TestCase):
             [
                 [chdir, "init"],
                 [chdir, "destroy", "-auto-approve"],
+            ],
+            self.terraform_calls(),
+        )
+
+
+class DestroyScriptTests(TerraformScriptHarness):
+    """destroy.sh works from any directory and passes its arguments to terraform destroy."""
+
+    def test_destroy_runs_in_terraform_directory_with_given_arguments(self):
+        result = self.run_script(DESTROY_SCRIPT, "-auto-approve", "-var-file=lab vars.tfvars")
+        self.assertEqual(0, result.returncode, result.stderr)
+        chdir = "-chdir=%s" % TERRAFORM_DIRECTORY
+        self.assertEqual(
+            [
+                [chdir, "init"],
+                [chdir, "destroy", "-auto-approve", "-var-file=lab vars.tfvars"],
             ],
             self.terraform_calls(),
         )
