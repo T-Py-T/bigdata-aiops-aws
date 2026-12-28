@@ -288,7 +288,7 @@ another offline check.
    pip-audit, Terraform validate, and an offline Kustomize render plus
    `kubeconform` check of every overlay. For a quicker pass,
    `pre-commit run --all-files` runs the shell syntax check, the unit tests,
-   `terraform fmt -check` and a gitleaks secret scan.
+   Ruff lint, `terraform fmt -check` and a gitleaks secret scan.
 4. Don't commit credentials, AWS account identifiers or private endpoints.
    Keep placeholders and synthetic data in examples.
 5. Open a pull request against `main`.
