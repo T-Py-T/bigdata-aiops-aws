@@ -17,6 +17,18 @@ The AWS provider, VPC module, EKS module, and Kubernetes version are pinned in
 `infra/terraform/`. Review their upgrade notes before changing those pins, then
 replace the sample network ranges, sizing, and tags through Terraform variables.
 
+Start from
+[`infra/terraform/terraform.tfvars.example`](../infra/terraform/terraform.tfvars.example),
+which sets every required variable to a synthetic lab value:
+
+```bash
+cp infra/terraform/terraform.tfvars.example infra/terraform/terraform.tfvars
+```
+
+Edit the copy for the target account and region. Terraform loads
+`terraform.tfvars` from `infra/terraform/` automatically, and `.gitignore`
+keeps it out of commits.
+
 Run formatting before initialization:
 
 ```bash
@@ -70,10 +82,11 @@ rg -n '\{\{' infra services
 Do not commit credentials. Use the AWS credential chain and the environment's
 secret manager for tokens, passwords, and application secrets.
 
-Create `bigdata-platform-secrets` in the target namespace with a strong
-`superset-secret-key` value before deploying Superset. The checked-in
-deployment reads the value through a Kubernetes Secret reference; it does not
-contain a default application secret.
+Create `bigdata-platform-secrets` in the target namespace with strong
+`superset-secret-key` and `grafana-admin-password` values before deploying
+Superset and Grafana. The checked-in deployments read both values through
+Kubernetes Secret references; neither contains a default application secret
+or admin password.
 
 ## 5. Render before applying
 

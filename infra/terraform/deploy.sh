@@ -1,26 +1,36 @@
 #!/bin/bash
-set -e
+set -euo pipefail
+
+usage() {
+  echo "Usage: $0 [deploy|destroy]" >&2
+}
 
 if [ "$#" -ne 1 ]; then
-  echo "Usage: $0 [deploy|destroy]"
+  usage
   exit 1
 fi
 
-COMMAND="$1"
+command="$1"
 
-# Initialize Terraform
-terraform init
+case "$command" in
+  deploy | destroy) ;;
+  *)
+    echo "Unknown command: $command" >&2
+    usage
+    exit 1
+    ;;
+esac
 
-if [ "$COMMAND" == "deploy" ]; then
+terraform_directory="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+
+terraform -chdir="$terraform_directory" init
+
+if [ "$command" = "deploy" ]; then
   echo "Planning deployment..."
-  terraform plan -out=tfplan
+  terraform -chdir="$terraform_directory" plan -out=tfplan
   echo "Applying plan..."
-  terraform apply -auto-approve tfplan
-elif [ "$COMMAND" == "destroy" ]; then
-  echo "Destroying infrastructure..."
-  terraform destroy -auto-approve
+  terraform -chdir="$terraform_directory" apply -auto-approve tfplan
 else
-  echo "Unknown command: $COMMAND"
-  echo "Usage: $0 [deploy|destroy]"
-  exit 1
+  echo "Destroying infrastructure..."
+  terraform -chdir="$terraform_directory" destroy -auto-approve
 fi

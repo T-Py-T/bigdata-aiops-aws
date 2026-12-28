@@ -36,21 +36,34 @@ done
 cat << 'EOF' > services/kafka_ingest/src/ingest.py
 import json
 import logging
-from kafka import KafkaProducer
+import os
+
 from fastapi import FastAPI
+from kafka import KafkaProducer
 
 app = FastAPI()
 
 
+def split_brokers(raw):
+    return [b.strip() for b in raw.split(",") if b.strip()]
+
+
+def kafka_bootstrap_servers():
+    configured = split_brokers(os.environ.get("KAFKA_BROKER", ""))
+    return configured or split_brokers("{{ KAFKA_BROKER }}")
+
+
 def create_producer():
     return KafkaProducer(
-        bootstrap_servers=["{{ KAFKA_BROKER }}"],
+        bootstrap_servers=kafka_bootstrap_servers(),
         value_serializer=lambda value: json.dumps(value).encode(),
     )
+
 
 @app.get("/health")
 def health_check():
     return {"status": "ok"}
+
 
 @app.post("/ingest")
 def ingest_data(payload: dict):
@@ -78,9 +91,9 @@ CMD ["uvicorn", "ingest:app", "--host", "0.0.0.0", "--port", "8000"]
 EOF
 
 cat << 'EOF' > services/kafka_ingest/requirements.txt
-fastapi==0.142.2
-uvicorn==0.54.0
-kafka-python==3.0.11
+fastapi==0.165.0
+uvicorn==0.55.0
+kafka-python==3.0.13
 EOF
 
 #####################################
@@ -90,18 +103,35 @@ EOF
 cat << 'EOF' > services/python_stream_processor/src/processor.py
 import json
 import logging
+import os
+
 from kafka import KafkaConsumer
+
+
+def split_brokers(raw):
+    return [b.strip() for b in raw.split(",") if b.strip()]
+
+
+def kafka_bootstrap_servers():
+    configured = split_brokers(os.environ.get("KAFKA_BROKER", ""))
+    return configured or split_brokers("{{ KAFKA_BROKER }}")
+
+
+def decode_kafka_value(message: bytes):
+    return json.loads(message.decode("utf-8"))
 
 
 def create_consumer():
     return KafkaConsumer(
         "ingest_topic",
-        bootstrap_servers=["{{ KAFKA_BROKER }}"],
-        value_deserializer=lambda message: json.loads(message.decode("utf-8")),
+        bootstrap_servers=kafka_bootstrap_servers(),
+        value_deserializer=decode_kafka_value,
     )
+
 
 def process_message(message):
     logging.info("Processing message: %s", message)
+
 
 if __name__ == "__main__":
     for message in create_consumer():
@@ -122,7 +152,7 @@ CMD ["python", "processor.py"]
 EOF
 
 cat << 'EOF' > services/python_stream_processor/requirements.txt
-kafka-python==3.0.11
+kafka-python==3.0.13
 EOF
 
 #####################################
@@ -132,13 +162,17 @@ EOF
 cat << 'EOF' > services/spark_batch_processor/src/batch_processor.py
 from pyspark.sql import SparkSession
 
+
 def main():
     spark = SparkSession.builder.appName("SparkBatchProcessor").getOrCreate()
-    s3_bucket = "s3a://{{ S3_BUCKET }}"
-    df = spark.read.parquet(s3_bucket)
-    df_transformed = df.filter("column IS NOT NULL")
-    df_transformed.show()
-    spark.stop()
+    try:
+        s3_bucket = "s3a://{{ S3_BUCKET }}"
+        df = spark.read.parquet(s3_bucket)
+        df_transformed = df.filter("column IS NOT NULL")
+        df_transformed.show()
+    finally:
+        spark.stop()
+
 
 if __name__ == "__main__":
     main()
@@ -158,12 +192,17 @@ EOF
 cat << 'EOF' > services/realtime_processor/src/realtime_processor.py
 from pyspark.sql import SparkSession
 
+
 def main():
     spark = SparkSession.builder.appName("RealtimeProcessor").getOrCreate()
-    s3_bucket = "s3a://{{ S3_BUCKET }}"
-    df = spark.readStream.format("parquet").load(s3_bucket)
-    query = df.writeStream.format("console").start()
-    query.awaitTermination()
+    try:
+        s3_bucket = "s3a://{{ S3_BUCKET }}"
+        df = spark.readStream.format("parquet").load(s3_bucket)
+        query = df.writeStream.format("console").start()
+        query.awaitTermination()
+    finally:
+        spark.stop()
+
 
 if __name__ == "__main__":
     main()
@@ -182,15 +221,17 @@ EOF
 
 cat << 'EOF' > services/ksqdb_connector/src/connector.py
 import logging
-import requests
+
 
 def push_to_pinot(data):
     logging.info("Pushing data to Pinot: %s", data)
     # requests.post("http://{{ PINOT_ENDPOINT }}/ingest", json=data)
 
+
 def push_to_elastic(data):
     logging.info("Pushing data to Elastic: %s", data)
     # requests.post("http://{{ ELASTIC_ENDPOINT }}/index", json=data)
+
 
 if __name__ == "__main__":
     sample_data = {"key": "value"}
@@ -285,6 +326,17 @@ spec:
         env:
           - name: KAFKA_BROKER
             value: "{{ KAFKA_BROKER }}"
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: kafka-ingest
+spec:
+  selector:
+    app: kafka-ingest
+  ports:
+  - port: 8000
+    targetPort: 8000
 EOF
 
 # python_stream_processor deployment
@@ -307,6 +359,9 @@ spec:
       - name: python-stream-processor
         image: "{{ PYTHON_STREAM_PROCESSOR_IMAGE }}"
         command: ["python", "processor.py"]
+        env:
+          - name: KAFKA_BROKER
+            value: "{{ KAFKA_BROKER }}"
 EOF
 
 # spark_batch_processor deployment
@@ -328,7 +383,7 @@ spec:
       containers:
       - name: spark-batch-processor
         image: "{{ SPARK_BATCH_PROCESSOR_IMAGE }}"
-        command: ["python", "batch_processor.py"]
+        command: ["/opt/spark/bin/spark-submit", "batch_processor.py"]
 EOF
 
 # realtime_processor deployment
@@ -350,7 +405,7 @@ spec:
       containers:
       - name: realtime-processor
         image: "{{ REALTIME_PROCESSOR_IMAGE }}"
-        command: ["python", "realtime_processor.py"]
+        command: ["/opt/spark/bin/spark-submit", "realtime_processor.py"]
 EOF
 
 # ksqdb_connector deployment
@@ -394,6 +449,19 @@ spec:
       containers:
       - name: serving-trino
         image: "{{ SERVING_TRINO_IMAGE }}"
+        ports:
+        - containerPort: 8080
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: serving-trino
+spec:
+  selector:
+    app: serving-trino
+  ports:
+  - port: 8080
+    targetPort: 8080
 EOF
 
 # visualization_superset deployment
@@ -488,6 +556,11 @@ EOF
 
 # Prometheus manifest
 cat << 'EOF' > infra/k8s/base/prometheus.yaml
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: prometheus
+---
 apiVersion: monitoring.coreos.com/v1
 kind: Prometheus
 metadata:
@@ -501,6 +574,32 @@ EOF
 
 # Grafana manifest
 cat << 'EOF' > infra/k8s/base/grafana.yaml
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: grafana
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: grafana
+  template:
+    metadata:
+      labels:
+        app: grafana
+    spec:
+      containers:
+      - name: grafana
+        image: grafana/grafana:11.6.0@sha256:62d2b9d20a19714ebfe48d1bb405086081bc602aa053e28cf6d73c7537640dfb
+        ports:
+        - containerPort: 3000
+        env:
+        - name: GF_SECURITY_ADMIN_PASSWORD
+          valueFrom:
+            secretKeyRef:
+              name: bigdata-platform-secrets
+              key: grafana-admin-password
+---
 apiVersion: v1
 kind: Service
 metadata:
@@ -515,6 +614,8 @@ EOF
 
 # Base kustomization.yaml
 cat << 'EOF' > infra/k8s/base/kustomization.yaml
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
 resources:
   - kafka_ingest-deployment.yaml
   - python_stream_processor-deployment.yaml
@@ -529,6 +630,7 @@ resources:
   - prometheus.yaml
   - grafana.yaml
 
+# Define image placeholders. Actual image names/tags will be updated by overlays.
 images:
   - name: {{ KAFKA_INGEST_IMAGE }}
     newName: {{ KAFKA_INGEST_IMAGE }}
@@ -567,11 +669,13 @@ EOF
 #####################################
 
 cat << 'EOF' > infra/k8s/overlays/dev/kustomization.yaml
-bases:
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
   - ../../base
 
-patchesStrategicMerge:
-  - patch.yaml
+patches:
+  - path: patch.yaml
 
 images:
   - name: {{ KAFKA_INGEST_IMAGE }}
@@ -698,39 +802,44 @@ EOF
 
 cat << 'EOF' > infra/airflow/dags/pipeline_dag.py
 from datetime import datetime, timedelta
+
 from airflow.providers.standard.operators.bash import BashOperator
 from airflow.sdk import DAG
 
 default_args = {
-    'owner': 'airflow',
-    'start_date': datetime(2025, 1, 1),
-    'retries': 1,
-    'retry_delay': timedelta(minutes=5),
+    "owner": "airflow",
+    "start_date": datetime(2025, 1, 1),
+    "retries": 1,
+    "retry_delay": timedelta(minutes=5),
 }
 
 dag = DAG(
-    'data_pipeline',
+    "data_pipeline",
     default_args=default_args,
-    schedule='@daily',
-    catchup=False
+    schedule="@daily",
+    catchup=False,
 )
 
 task_ingest = BashOperator(
-    task_id='run_ingest',
-    bash_command='curl -X POST http://kafka-ingest:8000/ingest -d \'{"sample": "data"}\'',
-    dag=dag
+    task_id="run_ingest",
+    bash_command=(
+        "curl -sSf -X POST http://kafka-ingest:8000/ingest "
+        '-H "Content-Type: application/json" '
+        "-d '{\"sample\": \"data\"}'"
+    ),
+    dag=dag,
 )
 
 task_stream = BashOperator(
-    task_id='run_stream_processor',
-    bash_command='python /app/processor.py',
-    dag=dag
+    task_id="run_stream_processor",
+    bash_command="python /app/processor.py",
+    dag=dag,
 )
 
 task_batch = BashOperator(
-    task_id='run_batch_processor',
-    bash_command='spark-submit --master local /app/batch_processor.py',
-    dag=dag
+    task_id="run_batch_processor",
+    bash_command="spark-submit --master local /app/batch_processor.py",
+    dag=dag,
 )
 
 task_ingest >> task_stream >> task_batch

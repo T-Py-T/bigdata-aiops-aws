@@ -1,0 +1,27 @@
+# Example input values for the lab Terraform configuration.
+#
+# WARNING: applying this configuration creates billable AWS resources
+# (VPC, NAT gateway, EKS cluster and worker nodes, Application Load Balancer).
+# Run destroy.sh or `./deploy.sh destroy` when you finish to stop charges.
+#
+# Usage: copy this file to infra/terraform/terraform.tfvars and edit the
+# values for your account. terraform.tfvars is gitignored; never commit it.
+# Every value below is synthetic lab data, not a real account or endpoint.
+
+# Required variables (no default in variables.tf).
+region          = "us-east-1"
+vpc_name        = "streaming-platform-lab"
+vpc_cidr        = "10.42.0.0/16"
+azs             = ["us-east-1a", "us-east-1b"]
+public_subnets  = ["10.42.1.0/24", "10.42.2.0/24"]
+private_subnets = ["10.42.11.0/24", "10.42.12.0/24"]
+cluster_name    = "streaming-platform-lab-eks"
+environment     = "dev"
+project         = "streaming-platform-lab"
+
+# Optional sizing variables (values shown are the defaults in variables.tf).
+cluster_version  = "1.35"
+instance_type    = "t3.medium"
+desired_capacity = 2
+min_capacity     = 1
+max_capacity     = 3
