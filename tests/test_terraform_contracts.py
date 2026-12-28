@@ -173,8 +173,7 @@ class DeployScriptTests(TerraformScriptHarness):
 
 
 class DestroyScriptTests(TerraformScriptHarness):
-    """Ported from drafts #30, #37 and #39: destroy.sh targets infra/terraform from any
-    directory and hands its own arguments to terraform destroy."""
+    """destroy.sh works from any directory and passes its arguments to terraform destroy."""
 
     def test_destroy_runs_in_terraform_directory_with_given_arguments(self):
         result = self.run_script(DESTROY_SCRIPT, "-auto-approve", "-var-file=lab vars.tfvars")

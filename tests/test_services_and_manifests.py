@@ -1,5 +1,5 @@
-"""Runtime and manifest checks for the fixes in issues #42, #46 and #47, plus the
-unique checks ported from the test draft pull requests #25 to #39.
+"""Runtime and manifest checks for the fixes in issues #42, #46 and #47 and for the
+service, DAG and overlay contracts around them.
 
 The service modules import fastapi, kafka, pyspark and airflow, which are not
 installed for the scaffold tests, so each module is loaded against small
@@ -196,8 +196,7 @@ class IngestServiceTests(KafkaBrokerSettingTests, unittest.TestCase):
         self.assertEqual(module.KafkaProducer.instances[0].calls, [("close",)])
 
     def test_serves_health_and_ingest_routes(self):
-        # Ported from drafts #25, #27, #35, #37 and #39: the Airflow DAG posts to /ingest
-        # and the README demo checks /health.
+        # The Airflow DAG posts to /ingest and the README demo checks /health.
         module = self.load()
         self.assertEqual(
             module.app.routes,
@@ -297,7 +296,6 @@ class AirflowPipelineDagTests(unittest.TestCase):
         self.assertIn("http://kafka-ingest:8000/ingest", arguments)
 
     def test_pipeline_runs_ingest_then_stream_then_batch_daily(self):
-        # Ported from drafts #27, #35 and #37.
         operators, edges = [], []
         load_module("infra/airflow/dags/pipeline_dag.py", airflow_stubs(operators, edges))
         dag = operators[0].kwargs["dag"]
@@ -407,9 +405,8 @@ class KustomizeOverlayTests(unittest.TestCase):
                 self.assertEqual(top_level.get("kind"), "Kustomization")
 
     def test_overlay_patches_and_image_tags_apply(self):
-        # Ported from drafts #28, #32 and #37: each overlay's replica count and image tag
-        # reach every workload, not only kafka-ingest. Grafana's image is pinned by digest
-        # and keeps the base replica count.
+        # Grafana's image is pinned by digest and keeps the base replica count; every
+        # other workload takes its overlay's replica count and image tag.
         replicas = {"dev": 1, "qa": 2, "stage": 2, "prod": 3}
         for overlay in OVERLAYS:
             with self.subTest(overlay=overlay):
@@ -431,8 +428,8 @@ class KustomizeOverlayTests(unittest.TestCase):
                 )
 
     def test_deployment_selectors_match_their_pod_labels(self):
-        # Ported from draft #39: the API server rejects a Deployment whose selector
-        # does not match its pod template labels.
+        # The API server rejects a Deployment whose selector does not match its pod
+        # template labels.
         for overlay, objects in self.each_overlay():
             with self.subTest(overlay=overlay):
                 for (kind, name), obj in objects.items():
@@ -461,8 +458,8 @@ class KustomizeOverlayTests(unittest.TestCase):
                 self.assert_cluster_ip_service(objects, "kafka-ingest", 8000)
 
     def test_serving_trino_has_cluster_ip_service(self):
-        # Ported from drafts #27 and #39: Trino's own HTTP port and discovery URI must
-        # match the port its container and Service expose.
+        # Trino's own HTTP port and discovery URI must match the port its container
+        # and Service expose.
         config_file = REPOSITORY_ROOT / "services/serving_trino/config/config.properties"
         config = dict(
             line.split("=", 1)
@@ -496,7 +493,7 @@ class KustomizeOverlayTests(unittest.TestCase):
                 )
 
     def test_superset_secret_key_comes_from_platform_secret(self):
-        # Ported from draft #35: the README tells operators to set this Secret key.
+        # The README tells operators to set this Secret key.
         for overlay, objects in self.each_overlay():
             with self.subTest(overlay=overlay):
                 container = self.container(objects, "visualization-superset")
@@ -522,7 +519,6 @@ class KustomizeOverlayTests(unittest.TestCase):
                 self.assertIn(broker[0], processor_env)
 
     def test_container_commands_match_dockerfile_entrypoints(self):
-        # The two Python workers were ported from draft #35.
         for service, deployment in (
             ("spark_batch_processor", "spark-batch-processor"),
             ("realtime_processor", "realtime-processor"),

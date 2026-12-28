@@ -1,5 +1,5 @@
 """Guards the PR pipeline contract from issues #41, #42 and #47 and Dependabot PR #54,
-and the dependency update checks ported from drafts #27 and #39.
+and keeps the service dependencies pinned and watched for updates.
 
 The scripts/ci-local.sh tests source the script, which defines its steps without
 running them, and drive one step at a time against stand-in tools on PATH.
@@ -137,8 +137,8 @@ class DependencyUpdateTests(unittest.TestCase):
         )
 
     def test_dependabot_watches_every_service_terraform_and_actions(self):
-        # Ported from draft #39: a renamed folder or a new service would otherwise drop
-        # out of the weekly update and vulnerability pull requests without notice.
+        # A renamed folder or a new service would otherwise drop out of the weekly
+        # update and vulnerability pull requests without notice.
         entries = self.dependabot_entries()
         for ecosystem, directory in entries:
             with self.subTest(ecosystem=ecosystem, directory=directory):
@@ -148,8 +148,8 @@ class DependencyUpdateTests(unittest.TestCase):
         self.assertLessEqual(expected, set(entries))
 
     def test_service_requirements_pin_exact_versions(self):
-        # Ported from draft #27: pip-audit and Dependabot read these files, and the
-        # images build from them, so a range would let a build drift from what was audited.
+        # pip-audit and Dependabot read these files, and the images build from them,
+        # so a range would let a build drift from what was audited.
         for path in REQUIREMENTS_FILES:
             lines = [
                 line.strip()
