@@ -379,9 +379,9 @@ class KustomizeOverlayTests(unittest.TestCase):
         return objects
 
     def each_overlay(self):
-        for overlay in OVERLAYS:
-            with self.subTest(overlay=overlay):
-                yield self.rendered[overlay]
+        # Callers open subTest themselves: a generator suspended inside subTest() swallows
+        # the GeneratorExit a failing loop body sends it, which misreports the failure.
+        return [(overlay, self.rendered[overlay]) for overlay in OVERLAYS]
 
     @staticmethod
     def container(objects, deployment):
@@ -433,14 +433,15 @@ class KustomizeOverlayTests(unittest.TestCase):
     def test_deployment_selectors_match_their_pod_labels(self):
         # Ported from draft #39: the API server rejects a Deployment whose selector
         # does not match its pod template labels.
-        for objects in self.each_overlay():
-            for (kind, name), obj in objects.items():
-                if kind != "Deployment":
-                    continue
-                selector = obj["spec"]["selector"]["matchLabels"]
-                labels = obj["spec"]["template"]["metadata"]["labels"]
-                self.assertTrue(selector, name)
-                self.assertLessEqual(selector.items(), labels.items(), name)
+        for overlay, objects in self.each_overlay():
+            with self.subTest(overlay=overlay):
+                for (kind, name), obj in objects.items():
+                    if kind != "Deployment":
+                        continue
+                    selector = obj["spec"]["selector"]["matchLabels"]
+                    labels = obj["spec"]["template"]["metadata"]["labels"]
+                    self.assertTrue(selector, name)
+                    self.assertLessEqual(selector.items(), labels.items(), name)
 
     def assert_cluster_ip_service(self, objects, name, port):
         service = objects[("Service", name)]
@@ -455,8 +456,9 @@ class KustomizeOverlayTests(unittest.TestCase):
         self.assertIn(port, container_ports)
 
     def test_kafka_ingest_has_cluster_ip_service(self):
-        for objects in self.each_overlay():
-            self.assert_cluster_ip_service(objects, "kafka-ingest", 8000)
+        for overlay, objects in self.each_overlay():
+            with self.subTest(overlay=overlay):
+                self.assert_cluster_ip_service(objects, "kafka-ingest", 8000)
 
     def test_serving_trino_has_cluster_ip_service(self):
         # Ported from drafts #27 and #39: Trino's own HTTP port and discovery URI must
@@ -469,49 +471,55 @@ class KustomizeOverlayTests(unittest.TestCase):
         )
         self.assertEqual(config["http-server.http.port"], "8080")
         self.assertEqual(urlsplit(config["discovery.uri"]).port, 8080)
-        for objects in self.each_overlay():
-            self.assert_cluster_ip_service(objects, "serving-trino", 8080)
+        for overlay, objects in self.each_overlay():
+            with self.subTest(overlay=overlay):
+                self.assert_cluster_ip_service(objects, "serving-trino", 8080)
 
     def test_grafana_service_has_backing_deployment(self):
-        for objects in self.each_overlay():
-            self.assert_cluster_ip_service(objects, "grafana", 3000)
-            # Review finding: a bare tag can be repointed upstream; a digest cannot.
-            self.assertRegex(
-                self.container(objects, "grafana")["image"],
-                r"^grafana/grafana:[\w.-]+@sha256:[0-9a-f]{64}$",
-            )
+        for overlay, objects in self.each_overlay():
+            with self.subTest(overlay=overlay):
+                self.assert_cluster_ip_service(objects, "grafana", 3000)
+                # Review finding: a bare tag can be repointed upstream; a digest cannot.
+                self.assertRegex(
+                    self.container(objects, "grafana")["image"],
+                    r"^grafana/grafana:[\w.-]+@sha256:[0-9a-f]{64}$",
+                )
 
     def test_grafana_admin_password_comes_from_platform_secret(self):
         # Review decision: Grafana must not boot with its built-in admin/admin login.
-        for objects in self.each_overlay():
-            env = {e["name"]: e for e in self.container(objects, "grafana").get("env", [])}
-            self.assertEqual(
-                env["GF_SECURITY_ADMIN_PASSWORD"]["valueFrom"]["secretKeyRef"],
-                {"name": "bigdata-platform-secrets", "key": "grafana-admin-password"},
-            )
+        for overlay, objects in self.each_overlay():
+            with self.subTest(overlay=overlay):
+                env = {e["name"]: e for e in self.container(objects, "grafana").get("env", [])}
+                self.assertEqual(
+                    env["GF_SECURITY_ADMIN_PASSWORD"]["valueFrom"]["secretKeyRef"],
+                    {"name": "bigdata-platform-secrets", "key": "grafana-admin-password"},
+                )
 
     def test_superset_secret_key_comes_from_platform_secret(self):
         # Ported from draft #35: the README tells operators to set this Secret key.
-        for objects in self.each_overlay():
-            container = self.container(objects, "visualization-superset")
-            env = {e["name"]: e for e in container.get("env", [])}
-            self.assertEqual(
-                env["SUPERSET_SECRET_KEY"]["valueFrom"]["secretKeyRef"],
-                {"name": "bigdata-platform-secrets", "key": "superset-secret-key"},
-            )
+        for overlay, objects in self.each_overlay():
+            with self.subTest(overlay=overlay):
+                container = self.container(objects, "visualization-superset")
+                env = {e["name"]: e for e in container.get("env", [])}
+                self.assertEqual(
+                    env["SUPERSET_SECRET_KEY"]["valueFrom"]["secretKeyRef"],
+                    {"name": "bigdata-platform-secrets", "key": "superset-secret-key"},
+                )
 
     def test_prometheus_service_account_exists(self):
-        for objects in self.each_overlay():
-            account = objects[("Prometheus", "prometheus")]["spec"]["serviceAccountName"]
-            self.assertIn(("ServiceAccount", account), objects)
+        for overlay, objects in self.each_overlay():
+            with self.subTest(overlay=overlay):
+                account = objects[("Prometheus", "prometheus")]["spec"]["serviceAccountName"]
+                self.assertIn(("ServiceAccount", account), objects)
 
     def test_stream_processor_gets_same_broker_as_ingest(self):
-        for objects in self.each_overlay():
-            ingest_env = self.container(objects, "kafka-ingest")["env"]
-            processor_env = self.container(objects, "python-stream-processor")["env"]
-            broker = [e for e in ingest_env if e["name"] == "KAFKA_BROKER"]
-            self.assertEqual(len(broker), 1)
-            self.assertIn(broker[0], processor_env)
+        for overlay, objects in self.each_overlay():
+            with self.subTest(overlay=overlay):
+                ingest_env = self.container(objects, "kafka-ingest")["env"]
+                processor_env = self.container(objects, "python-stream-processor")["env"]
+                broker = [e for e in ingest_env if e["name"] == "KAFKA_BROKER"]
+                self.assertEqual(len(broker), 1)
+                self.assertIn(broker[0], processor_env)
 
     def test_container_commands_match_dockerfile_entrypoints(self):
         # The two Python workers were ported from draft #35.
@@ -523,8 +531,9 @@ class KustomizeOverlayTests(unittest.TestCase):
         ):
             dockerfile = (REPOSITORY_ROOT / "services" / service / "Dockerfile").read_text()
             cmd = json.loads(re.search(r"^CMD (.+)$", dockerfile, re.MULTILINE).group(1))
-            for objects in self.each_overlay():
-                self.assertEqual(self.container(objects, deployment)["command"], cmd)
+            for overlay, objects in self.each_overlay():
+                with self.subTest(overlay=overlay, deployment=deployment):
+                    self.assertEqual(self.container(objects, deployment)["command"], cmd)
 
 
 if __name__ == "__main__":
