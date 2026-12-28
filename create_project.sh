@@ -91,8 +91,8 @@ CMD ["uvicorn", "ingest:app", "--host", "0.0.0.0", "--port", "8000"]
 EOF
 
 cat << 'EOF' > services/kafka_ingest/requirements.txt
-fastapi==0.165.0
-uvicorn==0.55.0
+fastapi==0.168.4
+uvicorn==0.58.0
 kafka-python==3.0.13
 EOF
 
