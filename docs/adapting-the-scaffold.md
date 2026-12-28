@@ -82,10 +82,11 @@ rg -n '\{\{' infra services
 Do not commit credentials. Use the AWS credential chain and the environment's
 secret manager for tokens, passwords, and application secrets.
 
-Create `bigdata-platform-secrets` in the target namespace with a strong
-`superset-secret-key` value before deploying Superset. The checked-in
-deployment reads the value through a Kubernetes Secret reference; it does not
-contain a default application secret.
+Create `bigdata-platform-secrets` in the target namespace with strong
+`superset-secret-key` and `grafana-admin-password` values before deploying
+Superset and Grafana. The checked-in deployments read both values through
+Kubernetes Secret references; neither contains a default application secret
+or admin password.
 
 ## 5. Render before applying
 

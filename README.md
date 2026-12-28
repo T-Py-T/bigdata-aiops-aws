@@ -195,8 +195,8 @@ curl -s http://127.0.0.1:8000/health
 3. Pin container images to versions or digests instead of floating tags.
 4. Configure AWS credentials through the standard AWS credential chain.
 5. Keep application secrets in a secret manager. For example, Superset reads
-   `superset-secret-key` from a `bigdata-platform-secrets` Kubernetes Secret
-   that you create.
+   `superset-secret-key` and Grafana reads `grafana-admin-password` from a
+   `bigdata-platform-secrets` Kubernetes Secret that you create.
 6. Review the Terraform plan before creating paid resources.
 
 Validate the infrastructure offline:

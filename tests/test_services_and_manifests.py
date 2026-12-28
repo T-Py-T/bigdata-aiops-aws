@@ -135,12 +135,17 @@ class KafkaBrokerSettingTests:
                 ["broker-1.kafka.svc:9092", "broker-2.kafka.svc:9092"],
             )
 
-    def test_unset_or_empty_broker_falls_back_to_placeholder(self):
+    def test_unset_empty_or_blank_broker_falls_back_to_placeholder(self):
         module = self.load()
         with mock.patch.dict(os.environ, clear=True):
             self.assertEqual(module.kafka_bootstrap_servers(), ["{{ KAFKA_BROKER }}"])
-        with mock.patch.dict(os.environ, {"KAFKA_BROKER": ""}):
-            self.assertEqual(module.kafka_bootstrap_servers(), ["{{ KAFKA_BROKER }}"])
+        # kafka-python 3.0.13 rejects an empty broker list with a bare IndexError
+        # ("Cannot choose from an empty sequence"), so a blank value counts as unset.
+        for broker in ("", "   ", " , ,"):
+            with self.subTest(broker=broker), mock.patch.dict(
+                os.environ, {"KAFKA_BROKER": broker}
+            ):
+                self.assertEqual(module.kafka_bootstrap_servers(), ["{{ KAFKA_BROKER }}"])
 
 
 class IngestServiceTests(KafkaBrokerSettingTests, unittest.TestCase):
@@ -391,8 +396,19 @@ class KustomizeOverlayTests(unittest.TestCase):
     def test_grafana_service_has_backing_deployment(self):
         for objects in self.each_overlay():
             self.assert_cluster_ip_service(objects, "grafana", 3000)
+            # Review finding: a bare tag can be repointed upstream; a digest cannot.
+            self.assertRegex(
+                self.container(objects, "grafana")["image"],
+                r"^grafana/grafana:[\w.-]+@sha256:[0-9a-f]{64}$",
+            )
+
+    def test_grafana_admin_password_comes_from_platform_secret(self):
+        # Review decision: Grafana must not boot with its built-in admin/admin login.
+        for objects in self.each_overlay():
+            env = {e["name"]: e for e in self.container(objects, "grafana").get("env", [])}
             self.assertEqual(
-                self.container(objects, "grafana")["image"], "grafana/grafana:11.6.0"
+                env["GF_SECURITY_ADMIN_PASSWORD"]["valueFrom"]["secretKeyRef"],
+                {"name": "bigdata-platform-secrets", "key": "grafana-admin-password"},
             )
 
     def test_prometheus_service_account_exists(self):

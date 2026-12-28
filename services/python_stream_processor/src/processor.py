@@ -5,9 +5,13 @@ import os
 from kafka import KafkaConsumer
 
 
-def kafka_bootstrap_servers():
-    raw = os.environ.get("KAFKA_BROKER") or "{{ KAFKA_BROKER }}"
+def split_brokers(raw):
     return [b.strip() for b in raw.split(",") if b.strip()]
+
+
+def kafka_bootstrap_servers():
+    configured = split_brokers(os.environ.get("KAFKA_BROKER", ""))
+    return configured or split_brokers("{{ KAFKA_BROKER }}")
 
 
 def decode_kafka_value(message: bytes):

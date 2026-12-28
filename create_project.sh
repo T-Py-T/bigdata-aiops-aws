@@ -44,9 +44,13 @@ from kafka import KafkaProducer
 app = FastAPI()
 
 
-def kafka_bootstrap_servers():
-    raw = os.environ.get("KAFKA_BROKER") or "{{ KAFKA_BROKER }}"
+def split_brokers(raw):
     return [b.strip() for b in raw.split(",") if b.strip()]
+
+
+def kafka_bootstrap_servers():
+    configured = split_brokers(os.environ.get("KAFKA_BROKER", ""))
+    return configured or split_brokers("{{ KAFKA_BROKER }}")
 
 
 def create_producer():
@@ -104,9 +108,13 @@ import os
 from kafka import KafkaConsumer
 
 
-def kafka_bootstrap_servers():
-    raw = os.environ.get("KAFKA_BROKER") or "{{ KAFKA_BROKER }}"
+def split_brokers(raw):
     return [b.strip() for b in raw.split(",") if b.strip()]
+
+
+def kafka_bootstrap_servers():
+    configured = split_brokers(os.environ.get("KAFKA_BROKER", ""))
+    return configured or split_brokers("{{ KAFKA_BROKER }}")
 
 
 def decode_kafka_value(message: bytes):
@@ -582,9 +590,15 @@ spec:
     spec:
       containers:
       - name: grafana
-        image: grafana/grafana:11.6.0
+        image: grafana/grafana:11.6.0@sha256:62d2b9d20a19714ebfe48d1bb405086081bc602aa053e28cf6d73c7537640dfb
         ports:
         - containerPort: 3000
+        env:
+        - name: GF_SECURITY_ADMIN_PASSWORD
+          valueFrom:
+            secretKeyRef:
+              name: bigdata-platform-secrets
+              key: grafana-admin-password
 ---
 apiVersion: v1
 kind: Service

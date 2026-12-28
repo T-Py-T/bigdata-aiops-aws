@@ -106,8 +106,10 @@ validate_terraform() {
 fill_placeholders() {
   local render_dir="$1"
   cp -R infra services "${render_dir}/"
-  # terraform init leaves third-party modules here whose own {{ }} templates are not ours.
-  rm -rf "${render_dir}/infra/terraform/.terraform"
+  # Local tool output (terraform init modules, service virtualenvs from the README demo,
+  # bytecode caches) holds third-party {{ }} text that is not ours to fill.
+  find "${render_dir}" -type d \( -name .terraform -o -name .venv -o -name __pycache__ \) \
+    -prune -exec rm -rf {} +
 
   python3 - "${render_dir}" <<'PY'
 import re

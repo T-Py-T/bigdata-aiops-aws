@@ -42,8 +42,13 @@ jobs:
       - name: Set up kubeconform
         run: |
           if ! command -v kubeconform >/dev/null 2>&1; then
-            curl -fsSL https://github.com/yannh/kubeconform/releases/download/v0.8.0/kubeconform-linux-amd64.tar.gz \
-              | sudo tar -xz -C /usr/local/bin kubeconform
+            archive="${RUNNER_TEMP}/kubeconform-linux-amd64.tar.gz"
+            curl -fsSL -o "${archive}" \
+              https://github.com/yannh/kubeconform/releases/download/v0.8.0/kubeconform-linux-amd64.tar.gz
+            # SHA-256 from the v0.8.0 release's CHECKSUMS file.
+            echo "9bc2bffbf71f261128533edaf912153948b7ff238f9a531ae6d34466ec287883  ${archive}" \
+              | sha256sum -c -
+            sudo tar -xzf "${archive}" -C /usr/local/bin kubeconform
           fi
           kubeconform -v
 

@@ -5,6 +5,8 @@ running them, and drive one step at a time against stand-in tools on PATH.
 """
 
 import os
+import re
+import shutil
 import subprocess
 import tempfile
 import unittest
@@ -58,15 +60,31 @@ def logged_calls(call_log):
     return call_log.read_text().splitlines() if call_log.exists() else []
 
 
+def workflow_step_script(workflow, step_name):
+    """Return the `run: |` block of the named step, dedented to plain bash."""
+    lines = workflow.splitlines()
+    run = lines.index(f"      - name: {step_name}") + 1
+    if lines[run].strip() != "run: |":
+        raise ValueError(f"{step_name} has no run block")
+    body = []
+    for line in lines[run + 1:]:
+        if line.strip() and not line.startswith(" " * 10):
+            break
+        body.append(line[10:])
+    return "\n".join(body) + "\n"
+
+
 class PullRequestWorkflowTests(unittest.TestCase):
     def setUp(self):
         self.workflow = WORKFLOW.read_text()
 
-    def test_setup_python_is_pinned_to_v7(self):
-        self.assertIn(
-            "actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97",
-            self.workflow,
-        )
+    def test_every_action_is_pinned_to_a_full_commit_sha(self):
+        # Checks the pin's shape, never one SHA, so Dependabot's weekly action bumps still pass.
+        actions = re.findall(r"^\s*(?:-\s*)?uses:\s*(\S+)", self.workflow, re.MULTILINE)
+
+        self.assertIn("actions/setup-python", {action.split("@")[0] for action in actions})
+        for action in actions:
+            self.assertRegex(action, r"^[\w.-]+/[\w.-]+@[0-9a-f]{40}$")
 
     def test_kubeconform_is_installed_before_local_ci(self):
         install = self.workflow.find("kubeconform-linux-amd64.tar.gz")
@@ -74,6 +92,38 @@ class PullRequestWorkflowTests(unittest.TestCase):
         self.assertNotEqual(install, -1)
         self.assertNotEqual(run_ci, -1)
         self.assertLess(install, run_ci)
+
+    def test_kubeconform_archive_failing_its_checksum_is_never_extracted(self):
+        script = workflow_step_script(self.workflow, "Set up kubeconform")
+        with tempfile.TemporaryDirectory() as scratch_name:
+            scratch = Path(scratch_name)
+            tools = scratch / "tools"
+            call_log = scratch / "calls.log"
+            # curl saves a tampered archive where -o points; sudo runs what it is given.
+            write_tool(
+                tools,
+                "curl",
+                'echo curl >> "${CALL_LOG}"\n'
+                'while [[ $# -gt 0 && "$1" != "-o" ]]; do shift; done\n'
+                'echo tampered > "$2"\n',
+            )
+            write_tool(tools, "sudo", '"$@"\n')
+            write_tool(tools, "tar", 'echo "tar $*" >> "${CALL_LOG}"\n')
+            # No /usr/local/bin, where the runner already holds a kubeconform by now.
+            path = os.pathsep.join((str(tools), "/usr/bin", "/bin", "/usr/sbin", "/sbin"))
+
+            # GitHub Actions runs `run:` blocks with bash -eo pipefail.
+            result = subprocess.run(
+                ["bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", script],
+                env={"PATH": path, "RUNNER_TEMP": scratch_name, "CALL_LOG": str(call_log)},
+                capture_output=True,
+                text=True,
+            )
+            calls = logged_calls(call_log)
+
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("FAILED", result.stdout)
+        self.assertEqual(calls, ["curl"])
 
 
 class LocalCiScriptTests(unittest.TestCase):
@@ -200,6 +250,29 @@ class LocalCiScriptTests(unittest.TestCase):
 
         self.assertNotEqual(result.returncode, 0)
         self.assertNotIn("lint-passed", result.stdout)
+
+    def test_fill_placeholders_skips_a_service_virtualenv(self):
+        # The README demo creates services/kafka_ingest/.venv; this line is from the h11
+        # package that uvicorn installs there, and is not a placeholder of ours.
+        project = self.scratch / "project"
+        for tree in ("infra", "services"):
+            shutil.copytree(
+                REPOSITORY_ROOT / tree,
+                project / tree,
+                ignore=shutil.ignore_patterns(".terraform", ".venv", "__pycache__"),
+            )
+        vendored = project / "services/kafka_ingest/.venv/lib/python3.12/site-packages/h11"
+        vendored.mkdir(parents=True)
+        (vendored / "_abnf.py").write_text(
+            'chunk_size = r"({HEXDIG}){{1,20}}".format(**globals())\n'
+        )
+        render_dir = self.scratch / "render"
+        render_dir.mkdir()
+
+        result = self.run_step(f'cd "{project}"\nfill_placeholders "{render_dir}"')
+
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertFalse((render_dir / "services/kafka_ingest/.venv").exists())
 
     def render(self, warn_overlay=""):
         write_tool(
