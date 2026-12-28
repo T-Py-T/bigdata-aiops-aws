@@ -1,4 +1,5 @@
-"""Guards the PR pipeline contract from issues #41, #42 and #47 and Dependabot PR #54.
+"""Guards the PR pipeline contract from issues #41, #42 and #47 and Dependabot PR #54,
+and the dependency update checks ported from drafts #27 and #39.
 
 The scripts/ci-local.sh tests source the script, which defines its steps without
 running them, and drive one step at a time against stand-in tools on PATH.
@@ -16,6 +17,7 @@ from pathlib import Path
 
 REPOSITORY_ROOT = Path(__file__).resolve().parents[1]
 WORKFLOW = REPOSITORY_ROOT / ".github" / "workflows" / "pr-checks.yml"
+DEPENDABOT_CONFIG = REPOSITORY_ROOT / ".github" / "dependabot.yml"
 CI_SCRIPT = REPOSITORY_ROOT / "scripts" / "ci-local.sh"
 OVERLAY_NAMES = sorted(p.name for p in (REPOSITORY_ROOT / "infra/k8s/overlays").iterdir())
 REQUIREMENTS_FILES = sorted(
@@ -124,6 +126,40 @@ class PullRequestWorkflowTests(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("FAILED", result.stdout)
         self.assertEqual(calls, ["curl"])
+
+
+class DependencyUpdateTests(unittest.TestCase):
+    def dependabot_entries(self):
+        return re.findall(
+            r"^\s*- package-ecosystem: (\S+)\n\s*directory: (\S+)$",
+            DEPENDABOT_CONFIG.read_text(),
+            re.MULTILINE,
+        )
+
+    def test_dependabot_watches_every_service_terraform_and_actions(self):
+        # Ported from draft #39: a renamed folder or a new service would otherwise drop
+        # out of the weekly update and vulnerability pull requests without notice.
+        entries = self.dependabot_entries()
+        for ecosystem, directory in entries:
+            with self.subTest(ecosystem=ecosystem, directory=directory):
+                self.assertTrue((REPOSITORY_ROOT / directory.lstrip("/")).is_dir())
+        expected = {("pip", "/" + Path(path).parent.as_posix()) for path in REQUIREMENTS_FILES}
+        expected |= {("terraform", "/infra/terraform"), ("github-actions", "/")}
+        self.assertLessEqual(expected, set(entries))
+
+    def test_service_requirements_pin_exact_versions(self):
+        # Ported from draft #27: pip-audit and Dependabot read these files, and the
+        # images build from them, so a range would let a build drift from what was audited.
+        for path in REQUIREMENTS_FILES:
+            lines = [
+                line.strip()
+                for line in (REPOSITORY_ROOT / path).read_text().splitlines()
+                if line.strip() and not line.lstrip().startswith("#")
+            ]
+            with self.subTest(path=path):
+                self.assertTrue(lines)
+                for line in lines:
+                    self.assertRegex(line, r"^[A-Za-z0-9][A-Za-z0-9._-]*==[0-9][^\s,;<>=!~]*$")
 
 
 class LocalCiScriptTests(unittest.TestCase):
